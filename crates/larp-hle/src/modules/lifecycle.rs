@@ -322,6 +322,16 @@ fn end() {
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     larp_gpu::pipeline::save_pipeline_cache();
+    // `TerminateProcess` skips the profiler runtime's atexit write.
+    #[cfg(feature = "pgo-generate")]
+    {
+        unsafe extern "C" {
+            fn __llvm_profile_write_file() -> i32;
+        }
+        // SAFETY: the profiler runtime linked by `-C profile-generate`.
+        let status = unsafe { __llvm_profile_write_file() };
+        tracing::info!(status, "pgo: profile written before ending");
+    }
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
