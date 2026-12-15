@@ -87,6 +87,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_THIN_EARLY_PRIORITY",
     "LARP_THIN_LARGEST_FIRST",
     "LARP_THIN_TRACE_MS",
+    // Native-close parking and the back-list cache size: list scheduling.
+    "LARP_MOST_PENDING_CLOSES",
+    "LARP_BACKS_MOST",
     "LARP_PSO_BIND_TRACE_US",
     "LARP_PSO_PREBIND",
     "LARP_BG_ECORES",

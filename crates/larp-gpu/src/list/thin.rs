@@ -860,6 +860,21 @@ fn trace_us() -> u64 {
 /// `Pool::Bind` / allocator VRAM.
 const BACKS_MOST: usize = 48;
 
+/// [`BACKS_MOST`], or `LARP_BACKS_MOST` (1 to 512) for measuring a larger cache.
+fn backs_most() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        match std::env::var("LARP_BACKS_MOST").ok().and_then(|raw| raw.trim().parse::<usize>().ok()) {
+            Some(n) if n >= 1 => {
+                let n = n.min(512);
+                tracing::info!(most = n, "back-list cache per type set via LARP_BACKS_MOST");
+                n
+            }
+            _ => BACKS_MOST,
+        }
+    })
+}
+
 /// Lists of ours no recording uses, split by host command list type:
 /// `[0]` direct, `[1]` compute (`kind == 2`).
 static BACKS: [Mutex<Vec<usize>>; 2] = [Mutex::new(Vec::new()), Mutex::new(Vec::new())];
@@ -1251,7 +1266,7 @@ impl Drop for Recording {
             let pool = usize::from(compute_for(self.kind));
             let keep = {
                 let mut backs = held(&BACKS[pool]);
-                (backs.len() < BACKS_MOST).then(|| backs.push(inner.back)).is_some()
+                (backs.len() < backs_most()).then(|| backs.push(inner.back)).is_some()
             };
             if !keep {
                 // SAFETY: `back_list` made it with `Box::into_raw`; nobody uses it.

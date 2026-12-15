@@ -2778,6 +2778,22 @@ const GPU_TWIN_SYNCED: u8 = 3;
 /// An open native list holds its allocator exclusively. Limit the number
 /// parked by title workers while waiting for a submission to take them.
 const MOST_PENDING_CLOSES: usize = 64;
+
+/// [`MOST_PENDING_CLOSES`], or `LARP_MOST_PENDING_CLOSES` (0 to 256; 0 closes
+/// every list natively on its worker instead of on the submitter).
+fn most_pending_closes() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        match std::env::var("LARP_MOST_PENDING_CLOSES").ok().and_then(|raw| raw.trim().parse::<usize>().ok()) {
+            Some(n) => {
+                let n = n.min(256);
+                tracing::info!(most = n, "pending native closes capped via LARP_MOST_PENDING_CLOSES");
+                n
+            }
+            None => MOST_PENDING_CLOSES,
+        }
+    })
+}
 static PENDING_CLOSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Timestamps per list (diagnostics); commands past them are not timed.
@@ -12554,7 +12570,7 @@ impl HostList {
         let can_park = can_park && crate::capture::folder().is_none() && !crate::passrec::on();
         if can_park
             && PENDING_CLOSES
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < MOST_PENDING_CLOSES).then_some(n + 1))
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < most_pending_closes()).then_some(n + 1))
                 .is_ok()
         {
             self.pending_close.store(true, Ordering::Release);
