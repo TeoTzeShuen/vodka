@@ -332,6 +332,7 @@ fn end() {
         let status = unsafe { __llvm_profile_write_file() };
         tracing::info!(status, "pgo: profile written before ending");
     }
+    larp_core::logging::shutdown();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
