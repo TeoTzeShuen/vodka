@@ -75,12 +75,13 @@ pub(super) struct RecordingTrace {
     dropped_until: Option<Instant>,
 }
 
-pub(super) fn last_done(slots: &[Option<Arc<Recording>>], submit: Instant) -> Option<Arc<RecordingTrace>> {
-    slots.iter().flatten().filter_map(|r| {
-        let inner = held(&r.inner);
+/// The last recording to finish, with its index in the batch's lists.
+pub(super) fn last_done(slots: &[Option<Arc<Recording>>], submit: Instant) -> Option<(usize, Arc<RecordingTrace>)> {
+    slots.iter().enumerate().filter_map(|(i, r)| {
+        let inner = held(&r.as_ref()?.inner);
         let t = inner.trace.as_ref()?;
-        (t.finished? >= submit).then(|| Arc::clone(t))
-    }).max_by_key(|t| t.finished)
+        (t.finished? >= submit).then(|| (i, Arc::clone(t)))
+    }).max_by_key(|(_, t)| t.finished)
 }
 
 impl RecordingTrace {
@@ -152,10 +153,12 @@ impl RecordingTrace {
         w
     }
 
-    pub(super) fn report(&self, submit: Instant) {
+    pub(super) fn report(&self, submit: Instant, batch_index: usize, batch_lists: usize) {
         let Some(finished) = self.finished else { return };
         let w = self.window(submit, finished);
         tracing::info!(
+            batch_index,
+            batch_lists,
             finished_after_submit_us = (finished - submit).as_micros() as u64,
             queue_us = self.queue_us,
             translate_us = self.translate_us,
@@ -340,8 +343,9 @@ mod tests {
         let last = job(Some(base + us(9)));
         let slots = [None, Some(job(None)), Some(last.clone()), Some(job(Some(base + us(4))))];
         assert!(last_done(&slots, base + us(10)).is_none());
-        assert_eq!(last_done(&slots, base).unwrap().finished, Some(base + us(9)));
-        let snapshot = last_done(&slots, base + us(9)).unwrap();
+        assert_eq!(last_done(&slots, base).unwrap().1.finished, Some(base + us(9)));
+        let (index, snapshot) = last_done(&slots, base + us(9)).unwrap();
+        assert_eq!(index, 2);
         let mut inner = held(&last.inner);
         assert!(Arc::ptr_eq(&snapshot, inner.trace.as_ref().unwrap()));
         inner.trace_mut().unwrap().chunk(sample(base + us(10), us(2), false));

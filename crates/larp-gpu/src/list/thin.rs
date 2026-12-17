@@ -805,7 +805,27 @@ fn take_ready(ready: &mut VecDeque<Arc<Recording>>, submitting: bool, by_size: b
     if submitting && let Some(required) = take_required(ready, by_size) {
         return Some(required);
     }
+    if big_first() {
+        return take_biggest(ready);
+    }
     ready.pop_front()
+}
+
+// `LARP_THIN_BIG_FIRST`: the list with the most chunks handed over so far
+// goes first, so a frame's big list starts before its submission instead of
+// waiting its turn. Required lists, then copy and compute lists, keep their
+// precedence; ties stay FIFO.
+fn take_biggest(ready: &mut VecDeque<Arc<Recording>>) -> Option<Arc<Recording>> {
+    let (index, _) = ready.iter().enumerate().max_by_key(|&(i, r)| {
+        (r.required.load(Acquire), r.kind != 0, r.handed.load(Relaxed), std::cmp::Reverse(i))
+    })?;
+    ready.remove(index)
+}
+
+// `LARP_THIN_BIG_KEEP`: a list with at least this many chunks handed over
+// stays with its worker instead of being handed back at chunk boundaries.
+fn kept_whole(r: &Recording, keep: Option<u64>) -> bool {
+    keep.is_some_and(|n| r.handed.load(Relaxed) >= n)
 }
 
 // Called with the current recording's inner lock, before taking its next
@@ -816,7 +836,7 @@ fn handoff(
     current: &Arc<Recording>,
     by_size: bool,
 ) -> Option<Arc<Recording>> {
-    if current.required.load(Acquire) || current.waiters.load(Acquire) != 0 {
+    if current.required.load(Acquire) || current.waiters.load(Acquire) != 0 || kept_whole(current, big_keep()) {
         return None;
     }
     let next = take_required(ready, by_size)?;
@@ -1578,6 +1598,7 @@ impl Recording {
                         if let Some(active) = active.as_deref_mut()
                             && !wake && inner.has_pending() && !self.required.load(Acquire)
                             && self.waiters.load(Acquire) == 0 && SUBMITTING.load(Acquire) == 0
+                            && !kept_whole(self, big_keep())
                         {
                             let limit = background_limit(threads(), stream_pressure());
                             if ACTIVE_WORKERS.load(Acquire) > limit
@@ -1850,6 +1871,8 @@ fn start() {
         threads = n,
         early_priority = early_priority(),
         largest_first = by_size,
+        big_first = big_first(),
+        big_keep = big_keep().unwrap_or(0),
         priority = prio_mode.label(),
         disable_throttling = prio_mode.disable_throttling(),
         cores = if fast_cores { "fast" } else { "all" },
@@ -1916,6 +1939,18 @@ fn largest_first() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         default_on_flag(std::env::var("LARP_THIN_LARGEST_FIRST").ok().as_deref())
+    })
+}
+
+fn big_first() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| opt_in_flag(std::env::var("LARP_THIN_BIG_FIRST").ok().as_deref()))
+}
+
+fn big_keep() -> Option<u64> {
+    static KEEP: OnceLock<Option<u64>> = OnceLock::new();
+    *KEEP.get_or_init(|| {
+        std::env::var("LARP_THIN_BIG_KEEP").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0)
     })
 }
 
@@ -2147,8 +2182,8 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             other_us = total_us.saturating_sub(closed_us + inline_us + sleep_us),
             "deferred lists: submission time on the calling thread"
         );
-        if let Some(t) = last_done {
-            t.report(thin_t0);
+        if let Some((index, t)) = last_done {
+            t.report(thin_t0, index, lists.len());
         }
     }
     out
@@ -3482,6 +3517,34 @@ mod scheduler_tests {
             assert_eq!(slot.is_boosted(), required || waiters != 0);
         }
         slot.end_recording();
+    }
+
+    #[test]
+    fn biggest_background_list_goes_first_behind_required_and_queue_lists() {
+        let make = |kind, chunks, required| {
+            let r = Arc::new(Recording::new(kind));
+            r.handed.store(chunks, Release);
+            r.required.store(required, Release);
+            r
+        };
+        let [small, big, tie, copy, needed] =
+            [make(0, 2, false), make(0, 29, false), make(0, 29, false), make(3, 1, false), make(0, 1, true)];
+        let mut queue = VecDeque::from([small.clone(), big.clone(), copy.clone(), tie.clone(), needed.clone()]);
+        for want in [&needed, &copy, &big, &tie, &small] {
+            assert!(Arc::ptr_eq(&take_biggest(&mut queue).unwrap(), want));
+        }
+        assert!(take_biggest(&mut queue).is_none());
+    }
+
+    #[test]
+    fn only_lists_at_the_keep_size_stay_whole() {
+        let r = Recording::new(0);
+        r.handed.store(7, Release);
+        assert!(!kept_whole(&r, None));
+        assert!(!kept_whole(&r, Some(8)));
+        r.handed.store(8, Release);
+        assert!(kept_whole(&r, Some(8)));
+        assert!(!kept_whole(&r, None));
     }
 
     #[test]
