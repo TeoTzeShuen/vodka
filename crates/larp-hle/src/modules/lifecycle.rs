@@ -322,6 +322,7 @@ fn end() {
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     larp_gpu::pipeline::save_pipeline_cache();
+    larp_gpu::dlss::nr::clean_exit(0);
     // `TerminateProcess` skips the profiler runtime's atexit write.
     #[cfg(feature = "pgo-generate")]
     {
