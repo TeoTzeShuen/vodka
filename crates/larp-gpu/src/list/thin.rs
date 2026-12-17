@@ -801,31 +801,30 @@ fn take_required(ready: &mut VecDeque<Arc<Recording>>, by_size: bool) -> Option<
     ready.remove(index)
 }
 
-fn take_ready(ready: &mut VecDeque<Arc<Recording>>, submitting: bool, by_size: bool) -> Option<Arc<Recording>> {
+fn take_ready(
+    ready: &mut VecDeque<Arc<Recording>>,
+    submitting: bool,
+    by_size: bool,
+    big_first: bool,
+) -> Option<Arc<Recording>> {
     if submitting && let Some(required) = take_required(ready, by_size) {
         return Some(required);
     }
-    if big_first() {
+    if big_first {
         return take_biggest(ready);
     }
     ready.pop_front()
 }
 
-// `LARP_THIN_BIG_FIRST`: the list with the most chunks handed over so far
-// goes first, so a frame's big list starts before its submission instead of
-// waiting its turn. Required lists, then copy and compute lists, keep their
-// precedence; ties stay FIFO.
+// `LARP_THIN_BIG_FIRST` (default on; `0` restores FIFO): the list with the
+// most chunks handed over so far goes first, so a frame's big list starts
+// before its submission instead of waiting its turn. Required lists, then
+// copy and compute lists, keep their precedence; ties stay FIFO.
 fn take_biggest(ready: &mut VecDeque<Arc<Recording>>) -> Option<Arc<Recording>> {
     let (index, _) = ready.iter().enumerate().max_by_key(|&(i, r)| {
         (r.required.load(Acquire), r.kind != 0, r.handed.load(Relaxed), std::cmp::Reverse(i))
     })?;
     ready.remove(index)
-}
-
-// `LARP_THIN_BIG_KEEP`: a list with at least this many chunks handed over
-// stays with its worker instead of being handed back at chunk boundaries.
-fn kept_whole(r: &Recording, keep: Option<u64>) -> bool {
-    keep.is_some_and(|n| r.handed.load(Relaxed) >= n)
 }
 
 // Called with the current recording's inner lock, before taking its next
@@ -836,7 +835,7 @@ fn handoff(
     current: &Arc<Recording>,
     by_size: bool,
 ) -> Option<Arc<Recording>> {
-    if current.required.load(Acquire) || current.waiters.load(Acquire) != 0 || kept_whole(current, big_keep()) {
+    if current.required.load(Acquire) || current.waiters.load(Acquire) != 0 {
         return None;
     }
     let next = take_required(ready, by_size)?;
@@ -1598,7 +1597,6 @@ impl Recording {
                         if let Some(active) = active.as_deref_mut()
                             && !wake && inner.has_pending() && !self.required.load(Acquire)
                             && self.waiters.load(Acquire) == 0 && SUBMITTING.load(Acquire) == 0
-                            && !kept_whole(self, big_keep())
                         {
                             let limit = background_limit(threads(), stream_pressure());
                             if ACTIVE_WORKERS.load(Acquire) > limit
@@ -1801,6 +1799,7 @@ fn start() {
     let prio_mode = priority_mode();
     let fast_cores = fast_cores_enabled();
     let by_size = largest_first();
+    let big = big_first();
     for i in 0..n {
         let worker = move || {
             TRANSLATOR.set(true);
@@ -1822,7 +1821,7 @@ fn start() {
                         let submitting = SUBMITTING.load(Acquire) != 0;
                         let capped = !ready.queue.is_empty() && !submitting
                             && ACTIVE_WORKERS.load(Acquire) >= background_limit(n, stream_pressure());
-                        if !capped && let Some(r) = take_ready(&mut ready.queue, submitting, by_size) {
+                        if !capped && let Some(r) = take_ready(&mut ready.queue, submitting, by_size, big) {
                             // Admissions are serialized by READY. Count calm work too so a
                             // pressure transition sees already-running background slices.
                             break (r, ActiveWorker::admit(slot));
@@ -1871,8 +1870,7 @@ fn start() {
         threads = n,
         early_priority = early_priority(),
         largest_first = by_size,
-        big_first = big_first(),
-        big_keep = big_keep().unwrap_or(0),
+        big_first = big,
         priority = prio_mode.label(),
         disable_throttling = prio_mode.disable_throttling(),
         cores = if fast_cores { "fast" } else { "all" },
@@ -1944,14 +1942,7 @@ fn largest_first() -> bool {
 
 fn big_first() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| opt_in_flag(std::env::var("LARP_THIN_BIG_FIRST").ok().as_deref()))
-}
-
-fn big_keep() -> Option<u64> {
-    static KEEP: OnceLock<Option<u64>> = OnceLock::new();
-    *KEEP.get_or_init(|| {
-        std::env::var("LARP_THIN_BIG_KEEP").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0)
-    })
+    *ENABLED.get_or_init(|| default_on_flag(std::env::var("LARP_THIN_BIG_FIRST").ok().as_deref()))
 }
 
 // Adapted from Tequila v0.2.0. Only reorder translation work, never the
@@ -3537,17 +3528,6 @@ mod scheduler_tests {
     }
 
     #[test]
-    fn only_lists_at_the_keep_size_stay_whole() {
-        let r = Recording::new(0);
-        r.handed.store(7, Release);
-        assert!(!kept_whole(&r, None));
-        assert!(!kept_whole(&r, Some(8)));
-        r.handed.store(8, Release);
-        assert!(kept_whole(&r, Some(8)));
-        assert!(!kept_whole(&r, None));
-    }
-
-    #[test]
     fn copies_and_compute_precede_graphics_without_reordering_equal_work() {
         let make = |kind, words| {
             let r = Arc::new(Recording::new(kind));
@@ -3779,11 +3759,16 @@ mod scheduler_tests {
         let mut queue = VecDeque::from([a.clone(), b.clone(), c.clone(), d.clone()]);
         let mut fifo = queue.clone();
         for expected in [&b, &d, &a, &c] {
-            assert!(Arc::ptr_eq(&take_ready(&mut queue, true, false).unwrap(), expected));
+            assert!(Arc::ptr_eq(&take_ready(&mut queue, true, false, false).unwrap(), expected));
         }
         assert!(queue.is_empty());
+        let mut biggest = fifo.clone();
         for expected in [&a, &b, &c, &d] {
-            assert!(Arc::ptr_eq(&take_ready(&mut fifo, false, true).unwrap(), expected));
+            assert!(Arc::ptr_eq(&take_ready(&mut fifo, false, true, false).unwrap(), expected));
+        }
+        // Big-first keeps required work ahead when nothing is submitting.
+        for expected in [&b, &d, &a, &c] {
+            assert!(Arc::ptr_eq(&take_ready(&mut biggest, false, true, true).unwrap(), expected));
         }
     }
 
@@ -3797,7 +3782,7 @@ mod scheduler_tests {
         tie_b.handed_words.store(500, Release);
         let mut queue = VecDeque::from([bg.clone(), small.clone(), tie_a.clone(), huge.clone(), tie_b.clone()]);
         for expected in [&huge, &tie_a, &tie_b, &small, &bg] {
-            assert!(Arc::ptr_eq(&take_ready(&mut queue, true, true).unwrap(), expected));
+            assert!(Arc::ptr_eq(&take_ready(&mut queue, true, true, true).unwrap(), expected));
         }
         assert!(queue.is_empty());
     }
