@@ -22,12 +22,13 @@ use tauri::{State, async_runtime};
 
 /// The Linux shell owns the guest lifecycle, paths and preparation output.
 pub(crate) const WRAPPED: bool = cfg!(target_os = "linux");
-pub(crate) const UPDATES: bool = cfg!(windows);
+/// Off in the Ada fork: an official release would replace its own vodka.exe.
+pub(crate) const UPDATES: bool = false;
 pub(crate) fn authorize_update() -> Reply<()> {
     if UPDATES {
         Ok(())
     } else {
-        Err("Use the manual Linux release archive".into())
+        Err("Updates are off in this build".into())
     }
 }
 pub(crate) fn runtime_allowed(id: &str) -> bool {
@@ -61,7 +62,7 @@ pub(crate) struct Capabilities {
 pub(crate) fn capabilities(base: &Path, c: &Config) -> Capabilities {
     let root = c.paths.larp_exe.parent().map(Path::to_owned);
     let facts = Capabilities {
-        update_mode: "automatic",
+        update_mode: if UPDATES { "automatic" } else { "manual" },
         archive: "vodka-win64.zip",
         profile: true,
         agility: true,

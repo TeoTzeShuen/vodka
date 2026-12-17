@@ -23,8 +23,11 @@ impl LaunchContext {
     pub(crate) fn child(&self, c: &Config, root: &Path, _: Kind) -> Command {
         let mut cmd = command(&c.paths.larp_exe);
         cmd.current_dir(root);
-        for (key, _) in std::env::vars_os() {
-            if crate::process::is_managed_larp_env(&key.to_string_lossy().to_ascii_uppercase()) {
+        for (key, value) in std::env::vars_os() {
+            let upper = key.to_string_lossy().to_ascii_uppercase();
+            // An empty LARP_* override asks for nothing, but would still change
+            // the pipeline cache's identity (it hashes LARP_* names and values).
+            if crate::process::is_managed_larp_env(&upper) || (upper.starts_with("LARP_") && value.is_empty()) {
                 cmd.env_remove(key);
             }
         }
