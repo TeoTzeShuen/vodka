@@ -6,6 +6,37 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 
 **This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
+## VODKA-Ada (this branch)
+
+`ada-cpu` is a personal fork of VODKA v0.7.6, tuned for one fixed PC: Ryzen 5 5600 (6 cores, 12 threads), RTX 4060 8 GB, 16 GB DDR4-3600, 1080p. It is not a general release. What helps this PC may not help others. The tag `ada-v0.7.6-play` marks the build in daily use. It runs from its own portable folder (`%LOCALAPPDATA%\VODKA-Ada`) and never shares `cache\` or `shader-replace\` with a stock install.
+
+### What differs from upstream v0.7.6
+
+- **PGO builds work.** The profile is written before the title's exit terminates the process (`1cc064f`), so an instrumented build gives a usable profile from a normal play session. The installed `vodka.exe` is PGO-optimised.
+- **Back-list cache knobs.** `LARP_BACKS_MOST` (host command lists kept per list type) now defaults to 128 instead of 48, and `LARP_MOST_PENDING_CLOSES` (default 64) is adjustable. Both are runtime-only, so changing them needs no pipeline cache rebuild.
+- **Launcher.** Update installs are off, because an official release would replace this fork's `vodka.exe`. Empty `LARP_*` variables inherited from the environment are not passed to the game: they request nothing, but they would change the pipeline cache identity and miss the warm cache.
+- **Carried over from the earlier `custom-v0.7.3` branch** (community changes not in upstream v0.7.6): DualSense audio haptics and rumble fixes, reuse of freed VRAM slab ranges for small buffer copies, half-size 4K interface targets on small cards at 1080p, and an RT barrier list hoisted out of the acceleration-structure batch loop.
+
+### CPU phase results
+
+Measured on a static benchmark: a fixed save loaded unattended (about 6,300 draws per frame), 1080p with DLSS Ultra Quality (preset K), draw scale 80%, Reflex on, no frame generation, frame cap 100. Each run measures 180 s. Run-to-run noise is about ±0.6%, and every change was tested against controls run in between. Lower is better.
+
+| Step | ms/frame | Change |
+|---|---|---|
+| Start: v0.7.3 built locally, no PGO | ~34.1 | |
+| PGO build (v0.7.3) | ~33.1 | −3% |
+| Resizable BAR on (BIOS) | ~33.2 | none |
+| VBS off and a fixed pagefile (Windows, not code) | ~32.3 | −2.5% |
+| Back-list cache 48 → 128 | | −1.6% |
+| Merge v0.7.6 | | CPU prep time −7%, frame time unchanged |
+| PGO profile retaken on v0.7.6 | ~31.2 | −6.7% against v0.7.6 without PGO |
+| New CPU cooler (about +5% clock) | ~30.8 | −0.9% |
+| **Now** | **~30.8** | **about −10% overall (29.3 → 32.5 fps)** |
+
+Tested and dropped, all neutral or worse here: a 3-part submission split, submit-ahead, 6 recording threads, 4 or 8 translator threads, the promoted-stage cache off, turning off any binding-promotion family (+1.5 to +4%), scoped barriers, tiled aliasing off, title async compute (+5.5%), and Reflex Boost. A user-mode fast path for the title's event waits was dropped after counting showed it would save under 0.2% of CPU time.
+
+The CPU phase ends here. Frame time follows GPU time (about 0.55 ms of frame per ms of GPU) much more than CPU clock: 22% less clock cost only 3.8% more frame time. Further work is on the GPU side, mainly the GPU running dry once per frame while a large command list is still being translated. Turning Reflex off measured −5.8% (p95 −2.6 ms), but it adds input latency, so it stays a player's choice and is not the default.
+
 ## Community & support
 
 - Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
