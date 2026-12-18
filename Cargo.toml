@@ -53,6 +53,10 @@ mimalloc = { version = "0.1.52", default-features = false }
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
+# `pgo_generate`: a `-C profile-generate` build writes its profile before the
+# title ends the process (`larp-hle` lifecycle). Set in RUSTFLAGS, not as a
+# feature, so symbol names match the `-C profile-use` build.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(pgo_generate)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -324,7 +324,10 @@ fn end() {
     larp_gpu::pipeline::save_pipeline_cache();
     larp_gpu::dlss::nr::clean_exit(0);
     // `TerminateProcess` skips the profiler runtime's atexit write.
-    #[cfg(feature = "pgo-generate")]
+    // `--cfg pgo_generate` (in RUSTFLAGS), not a cargo feature: a feature
+    // changes the crates' symbol names, so the profile would not match the
+    // `-C profile-use` build's.
+    #[cfg(pgo_generate)]
     {
         unsafe extern "C" {
             fn __llvm_profile_write_file() -> i32;
