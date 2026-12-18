@@ -14,6 +14,7 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 
 - **PGO builds work.** The profile is written before the title's exit terminates the process (`1cc064f`), so an instrumented build gives a usable profile from a normal play session. The installed `vodka.exe` is PGO-optimised.
 - **Back-list cache knobs.** `LARP_BACKS_MOST` (host command lists kept per list type) now defaults to 128 instead of 48, and `LARP_MOST_PENDING_CLOSES` (default 64) is adjustable. Both are runtime-only, so changing them needs no pipeline cache rebuild.
+- **Translator threads at above-normal priority.** `LARP_THIN_PRIORITY` now defaults to `always` instead of `demand`: command-list translators run at `ABOVE_NORMAL` for all chunks, not only while a submission waits on them. On the static benchmark the mean was unchanged (+0.9%, within noise) but p95 frame time fell 7% and p99 4.7%, and a City drive had fewer hitches at speed with no change in responsiveness. Set `LARP_THIN_PRIORITY=demand` to restore the upstream behaviour. Runtime-only.
 - **Launcher.** Update installs are off, because an official release would replace this fork's `vodka.exe`. Empty `LARP_*` variables inherited from the environment are not passed to the game: they request nothing, but they would change the pipeline cache identity and miss the warm cache.
 - **Carried over from the earlier `custom-v0.7.3` branch** (community changes not in upstream v0.7.6): DualSense audio haptics and rumble fixes, reuse of freed VRAM slab ranges for small buffer copies, half-size 4K interface targets on small cards at 1080p, and an RT barrier list hoisted out of the acceleration-structure batch loop.
 
@@ -268,7 +269,8 @@ Optional environment variables for troubleshooting are listed below. Restart the
 | `LARP_HITCH_MS=100` | Log frames of 100 ms or longer. Set to `0` to disable these reports. |
 | `LARP_HOST_RAM_FLOOR_MB=768` | Skip new optional GPU copies when free system memory drops below 768 MiB. Off by default. Host copies may take more memory and run slower. |
 | `LARP_THIN_PRIORITY=normal` | Restore the previous translator thread priority and Windows power policy. |
-| `LARP_THIN_PRIORITY=normal-unthrottled` | Keep translator threads at normal priority while requesting the same Windows power policy as the default demand mode. Use this to test priority inheritance separately from power throttling. |
+| `LARP_THIN_PRIORITY=demand` | Upstream default: raise translator threads to above-normal priority only while the game waits on their list. The Ada fork defaults to `always`. |
+| `LARP_THIN_PRIORITY=normal-unthrottled` | Keep translator threads at normal priority while requesting the same Windows power policy as the demand and always modes. Use this to test priority inheritance separately from power throttling. |
 | `LARP_BG_ECORES=0` | Disable background efficiency-core placement on hybrid CPUs. |
 | `LARP_ADAPTIVE_MIP_LIMITS=1` | Experimental. Allow up to four times as many texture requests per frame after two slow frames. Keeps the game's page budget and returns to normal under RAM or VRAM pressure. Off by default. |
 | `LARP_IN_WORLD_PIPELINE_WORKERS=2` | Limit pipeline workers after startup to two, capped by the startup worker count. |
